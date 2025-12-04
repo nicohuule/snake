@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SNAKE</title>
+    <style>
+        body {
+            background-color: #111;
+            color: white;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            user-select: none;
+            /* Prevent text selection */
+        }
+        
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 30px rgba(0, 255, 0, 0.3);
+            border: 4px solid #333;
+            border-radius: 10px;
+        }
+        
+        canvas {
+            background-color: #222;
+            display: block;
+            border-radius: 6px;
+        }
+        
+        #score-board {
+            font-size: 30px;
+            font-weight: bold;
+            margin-bottom: 15px;
+            color: #fff;
+            text-shadow: 0 0 10px #33FF33;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="score-board">Score: 0</div>
+    <div id="game-container">
+        <canvas id="gameCanvas" width="600" height="400"></canvas>
+    </div>
+
+    <script>
+        window.onload = function() {
+            // --- GAME CONFIGURATION ---
+            const GAME_WIDTH = 600;
+            const GAME_HEIGHT = 400;
+            const PIXEL_SIZE = 20;
+            const GAME_SPEED = 140;
+            const INITIAL_SNAKE_LENGTH = 3;
+            const SPECIAL_FOOD_LIFETIME = 5000;
+
+
+            const COLORS = {
+                BG: "#222222",
+                SNAKE_BODY: "#33FF33",
+                SNAKE_HEAD: "#99FF99",
+                FOOD: "#FF3333",
+                SPECIAL_FOOD: "#FFFF33",
+                TEXT: "#FFFFFF",
+                WARNING: "#FF4444",
+                INFO: "#66CCFF",
+                DEATH_FLASH: "#FF0000"
+            };
+
+            // --- SYSTEM VARIABLES ---
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            const scoreElement = document.getElementById('score-board');
+
+            let score = 0;
+            // Initialize snake in the middle
+            let snake = [{
+                x: 300,
+                y: 200
+            }, {
+                x: 280,
+                y: 200
+            }, {
+                x: 260,
+                y: 200
+            }];
+            let food = {
+                x: 100,
+                y: 100
+            };
+            let specialFood = null;
+            let direction = "Right";
+            let nextDirection = "Right";
+            let gameState = "menu"; // Start in Menu
+
+            // Timers
+            let gameLoopId = null;
+            let challengeTimerId = null;
+            let specialFoodTimerId = null;
+
+            // Challenge Data
+            let challengeSequence = [];
+            let userInputSequence = [];
+            let challengeIsTrapped = false;
+            let wireSequence = [];
+
+            // --- INPUT HANDLING ---
+            document.addEventListener('keydown', handleInput);
+
+            function handleInput(e) {
+                // Prevent scrolling
+                if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", " "].includes(e.code)) {
+                    e.preventDefault();
+                }
+
+                if (gameState === "menu" || gameState === "gameover") {
+                    if (e.key === "Enter") {
+                        restartGame();
+                    }
+                    return;
+                }
+
+                if (gameState === "running") {
+                    handleMovement(e.key);
+                } else if (gameState === "audition_challenge") {
+                    handleAuditionInput(e.key, e.code);
+                } else if (gameState === "wires_challenge") {
+                    handleWireInput(e.key);
+                }
+            }
+
+            function handleMovement(key) {
+                if ((key === "ArrowUp" || key.toLowerCase() === "w") && direction !== "Down") nextDirection = "Up";
+                else if ((key === "ArrowDown" || key.toLowerCase() === "s") && direction !== "Up") nextDirection = "Down";
+                else if ((key === "ArrowLeft" || key.toLowerCase() === "a") && direction !== "Right") nextDirection = "Left";
+                else if ((key === "ArrowRight" || key.toLowerCase() === "d") && direction !== "Left") nextDirection = "Right";
+            }
+
+            // --- MAIN GAME LOOP ---
+            function startGameLoop() {
+                if (gameLoopId) clearInterval(gameLoopId);
+                gameLoopId = setInterval(update, GAME_SPEED);
+            }
+
+            function update() {
+                if (gameState !== "running") return;
+
+                direction = nextDirection;
+
+                // 1. Calculate new head position
+                const head = {...snake[0]
+                };
+                if (direction === "Up") head.y -= PIXEL_SIZE;
+                else if (direction === "Down") head.y += PIXEL_SIZE;
+                else if (direction === "Left") head.x -= PIXEL_SIZE;
+                else if (direction === "Right") head.x += PIXEL_SIZE;
+
+                // 2. Wall Wrap-around
+                if (head.x >= GAME_WIDTH) head.x = 0;
+                else if (head.x < 0) head.x = GAME_WIDTH - PIXEL_SIZE;
+                if (head.y >= GAME_HEIGHT) head.y = 0;
+                else if (head.y < 0) head.y = GAME_HEIGHT - PIXEL_SIZE;
+
+
+                snake.unshift(head);
+
+
+                if (specialFood && head.x === specialFood.x && head.y === specialFood.y) {
+                    specialFood = null;
+                    if (specialFoodTimerId) clearTimeout(specialFoodTimerId);
+                    flashScore(COLORS.SPECIAL_FOOD);
+                    startAuditionChallenge();
+                    draw();
+                    return;
+                }
+
+                // 5. Eat Normal Food
+                if (head.x === food.x && head.y === food.y) {
+                    score++;
+                    updateScore();
+                    flashScore(COLORS.SPECIAL_FOOD);
+                    spawnFood();
+
+                    // 25% chance for special food
+                    if (!specialFood && Math.random() < 0.25) {
+                        spawnSpecialFood();
+                    }
+                    // Bonus minigame every 20 points
+                    if (score % 20 === 0 && score !== 0) {
+                        startWiresChallenge();
+                        draw();
+                        return;
+                    }
+                }
+
+                // 6. Tail Logic (Shrink based on score)
+                const targetLength = Math.max(INITIAL_SNAKE_LENGTH, INITIAL_SNAKE_LENGTH + score);
+                while (snake.length > targetLength) {
+                    snake.pop();
+                }
+
+                // 7. Self Collision
+                if (checkSelfCollision()) {
+                    gameOver();
+                    return;
+                }
+
+                draw();
+            }
+
+            function checkSelfCollision() {
+                const head = snake[0];
+                for (let i = 1; i < snake.length; i++) {
+                    if (head.x === snake[i].x && head.y === snake[i].y) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // --- DRAWING ---
+            function draw() {
+                // Clear BG
+                ctx.fillStyle = COLORS.BG;
+                ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+                if (gameState === "menu") {
+                    drawMenu();
+                    return;
+                }
+
+                // Draw Food
+                drawCircle(food.x, food.y, COLORS.FOOD);
+                if (specialFood) drawCircle(specialFood.x, specialFood.y, COLORS.SPECIAL_FOOD);
+
+                // Draw Snake
+                snake.forEach((part, index) => {
+                    if (index === 0) {
+                        drawCircle(part.x, part.y, COLORS.SNAKE_HEAD);
+                        drawEyes(part.x, part.y);
+                    } else {
+                        drawCircle(part.x, part.y, COLORS.SNAKE_BODY);
+                    }
+                });
+
+                // Draw UI overlays
+                if (gameState === "audition_challenge") drawAuditionUI();
+                if (gameState === "wires_challenge") drawWiresUI();
+                if (gameState === "gameover") drawGameOverUI();
+            }
+
+            function drawCircle(x, y, color) {
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.arc(x + PIXEL_SIZE / 2, y + PIXEL_SIZE / 2, (PIXEL_SIZE / 2) - 1, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            function drawEyes(x, y) {
+                ctx.fillStyle = "#111";
+                const eyeSize = 4;
+                const offset = 6;
+                let ex1, ey1, ex2, ey2;
+
+                if (direction === "Right") {
+                    ex1 = x + 14;
+                    ey1 = y + 6;
+                    ex2 = x + 14;
+                    ey2 = y + 14;
+                } else if (direction === "Left") {
+                    ex1 = x + 6;
+                    ey1 = y + 6;
+                    ex2 = x + 6;
+                    ey2 = y + 14;
+                } else if (direction === "Up") {
+                    ex1 = x + 6;
+                    ey1 = y + 6;
+                    ex2 = x + 14;
+                    ey2 = y + 6;
+                } else {
+                    ex1 = x + 6;
+                    ey1 = y + 14;
+                    ex2 = x + 14;
+                    ey2 = y + 14;
+                }
+
+                ctx.beginPath();
+                ctx.arc(ex1, ey1, eyeSize / 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(ex2, ey2, eyeSize / 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // --- MENU & INSTRUCTIONS ---
+            function drawMenu() {
+                ctx.textAlign = "center";
+
+                // Title
+                ctx.fillStyle = COLORS.SPECIAL_FOOD;
+                ctx.font = "bold 50px Courier New";
+                ctx.fillText("SNAKE", GAME_WIDTH / 2, 80);
+
+                // Instructions
+                ctx.fillStyle = COLORS.INFO;
+                ctx.font = "bold 20px Courier New";
+                ctx.fillText("--- CONTROLS ---", GAME_WIDTH / 2, 140);
+
+                ctx.fillStyle = COLORS.TEXT;
+                ctx.font = "16px Courier New";
+                ctx.fillText("Move: Arrows or WASD", GAME_WIDTH / 2, 180);
+
+
+                // Food Legend
+                ctx.fillStyle = COLORS.FOOD;
+                ctx.fillText("🔴 Red Food: +1 Point & Length", GAME_WIDTH / 2, 290);
+                ctx.fillStyle = COLORS.SPECIAL_FOOD;
+                ctx.fillText("🟡 Yellow Food: Luck Challenge", GAME_WIDTH / 2, 320);
+
+                // Start Button
+                ctx.fillStyle = COLORS.SNAKE_BODY;
+                ctx.font = "bold 24px Courier New";
+                ctx.fillText("Press ENTER to Start", GAME_WIDTH / 2, 370);
+            }
+
+            // --- MINIGAME LOGIC ---
+
+            function startAuditionChallenge() {
+                gameState = "audition_challenge";
+                challengeSequence = [];
+                userInputSequence = [];
+                let numKeys = (score < 20) ? 4 : (score < 60 ? 5 : 6);
+                let timeLimit = (score >= 60) ? 4000 : 5000;
+                challengeIsTrapped = (score >= 20 && Math.random() < 0.5) || (score >= 60);
+
+                const keys = ["Up", "Down", "Left", "Right"];
+                for (let i = 0; i < numKeys; i++) challengeSequence.push(keys[Math.floor(Math.random() * 4)]);
+
+                challengeTimerId = setTimeout(challengeFailed, timeLimit);
+            }
+
+            function handleAuditionInput(key, code) {
+                if (key === " " || code === "Space") {
+                    checkAudition();
+                    return;
+                }
+
+                let k = null;
+                if (key === "ArrowUp" || key.toLowerCase() === "w") k = "Up";
+                if (key === "ArrowDown" || key.toLowerCase() === "s") k = "Down";
+                if (key === "ArrowLeft" || key.toLowerCase() === "a") k = "Left";
+                if (key === "ArrowRight" || key.toLowerCase() === "d") k = "Right";
+
+                if (!k) return;
+                if (challengeIsTrapped) {
+                    if (k === "Up") k = "Down";
+                    else if (k === "Down") k = "Up";
+                    else if (k === "Left") k = "Right";
+                    else if (k === "Right") k = "Left";
+                }
+
+                if (userInputSequence.length < challengeSequence.length) {
+                    userInputSequence.push(k);
+                    draw();
+                }
+            }
+
+            function checkAudition() {
+                if (challengeTimerId) clearTimeout(challengeTimerId);
+                if (challengeSequence.join() === userInputSequence.join() && challengeSequence.length === userInputSequence.length) {
+                    challengeSuccess();
+                } else {
+                    challengeFailed();
+                }
+            }
+
+            // --- Wires Logic ---
+            function startWiresChallenge() {
+                gameState = "wires_challenge";
+                wireSequence = ['1', '2', '3', '4'].sort(() => Math.random() - 0.5);
+                userInputSequence = [];
+                challengeTimerId = setTimeout(wiresFailed, 10000);
+            }
+
+            function handleWireInput(key) {
+                if (['1', '2', '3', '4'].includes(key)) {
+                    if (userInputSequence.length < 4) {
+                        userInputSequence.push(key);
+                        draw();
+                        if (userInputSequence.length === 4) {
+                            if (challengeTimerId) clearTimeout(challengeTimerId);
+                            if (wireSequence.join() === userInputSequence.join()) wiresSuccess();
+                            else wiresFailed();
+                        }
+                    }
+                }
+            }
+
+
+            function challengeSuccess() {
+                clearMinigameState();
+                const points = Math.floor(Math.random() * 11) + 5;
+                score += points;
+                updateScore();
+                showResult("SUCCESS!", `+${points} POINTS`, COLORS.SNAKE_BODY);
+            }
+
+            function challengeFailed() {
+                clearMinigameState();
+                if (Math.random() < 0.5) {
+                    const points = Math.floor(Math.random() * 10) + 1;
+                    score = Math.max(0, score - points);
+                    updateScore();
+                    cutTail(); // Cut tail immediately
+                    showResult("FAILED!", `-${points} POINTS`, COLORS.WARNING);
+                } else {
+                    gameOver();
+                }
+            }
+
+            function wiresSuccess() {
+                clearMinigameState();
+                score += 20;
+                updateScore();
+                showResult("WIRES FIXED!", "+20 POINTS", COLORS.SNAKE_BODY);
+            }
+
+            function wiresFailed() {
+                clearMinigameState();
+                score = Math.max(0, score - 10);
+                updateScore();
+                cutTail();
+                showResult("WIRES BROKEN!", "-10 POINTS", COLORS.WARNING);
+            }
+
+            function cutTail() {
+                const targetLength = INITIAL_SNAKE_LENGTH + score;
+                if (snake.length > targetLength) {
+                    snake = snake.slice(0, targetLength);
+                }
+                draw();
+            }
+
+            function showResult(t1, t2, c) {
+                ctx.fillStyle = c;
+                ctx.textAlign = "center";
+                ctx.font = "bold 40px Courier New";
+                ctx.fillText(t1, GAME_WIDTH / 2, GAME_HEIGHT / 2 - 20);
+                ctx.font = "30px Courier New";
+                ctx.fillText(t2, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 30);
+                setTimeout(resumeGame, 2000);
+            }
+
+            function clearMinigameState() {
+                if (challengeTimerId) clearTimeout(challengeTimerId);
+            }
+
+            function resumeGame() {
+                gameState = "running";
+            }
+
+
+            function drawAuditionUI() {
+                ctx.textAlign = "center";
+                ctx.fillStyle = COLORS.SPECIAL_FOOD;
+                ctx.font = "bold 30px Courier New";
+                ctx.fillText("CHALLENGE!", GAME_WIDTH / 2, 100);
+
+                const arrows = challengeSequence.map(k => (k == "Up" ? "↑" : k == "Down" ? "↓" : k == "Left" ? "←" : "→")).join(" ");
+                ctx.fillStyle = COLORS.TEXT;
+                ctx.font = "bold 40px Courier New";
+                ctx.fillText(arrows, GAME_WIDTH / 2, 170);
+
+                let inp = userInputSequence.map(k => (k == "Up" ? "↑" : k == "Down" ? "↓" : k == "Left" ? "←" : "→"));
+                while (inp.length < challengeSequence.length) inp.push("_");
+                ctx.fillStyle = COLORS.INFO;
+                ctx.fillText(`[ ${inp.join(" ")} ]`, GAME_WIDTH / 2, 240);
+
+                ctx.font = "16px Courier New";
+                ctx.fillStyle = "#AAA";
+                ctx.fillText("Press SPACE to confirm", GAME_WIDTH / 2, 280);
+
+                if (challengeIsTrapped) {
+                    ctx.fillStyle = COLORS.WARNING;
+                    ctx.font = "bold 20px Courier New";
+                    ctx.fillText("WARNING: CONTROLS REVERSED!", GAME_WIDTH / 2, 330);
+                }
+            }
+
+            function drawWiresUI() {
+                ctx.textAlign = "center";
+                ctx.fillStyle = COLORS.INFO;
+                ctx.font = "bold 30px Courier New";
+                ctx.fillText("FIX WIRING!", GAME_WIDTH / 2, 80);
+
+                const cNames = ["RED", "BLUE", "YEL", "PINK"];
+                const cCodes = ["#FF3333", "#3333FF", "#FFFF33", "#FF69B4"];
+
+                ctx.font = "20px Courier New";
+                for (let i = 0; i < 4; i++) {
+                    ctx.textAlign = "right";
+                    ctx.fillStyle = cCodes[i];
+                    ctx.fillText(cNames[i] + ":", GAME_WIDTH / 2 - 20, 140 + i * 40);
+                    ctx.textAlign = "left";
+                    ctx.fillStyle = COLORS.TEXT;
+                    ctx.fillText(wireSequence[i], GAME_WIDTH / 2 + 20, 140 + i * 40);
+                }
+
+                let inp = userInputSequence.join(" ");
+                ctx.textAlign = "center";
+                ctx.fillStyle = COLORS.INFO;
+                ctx.fillText(`[ ${inp} ]`, GAME_WIDTH / 2, 350);
+            }
+
+            function drawGameOverUI() {
+                ctx.textAlign = "center";
+                ctx.fillStyle = COLORS.WARNING;
+                ctx.font = "bold 50px Courier New";
+                ctx.fillText("GAME OVER", GAME_WIDTH / 2, 150);
+                ctx.fillStyle = COLORS.TEXT;
+                ctx.font = "30px Courier New";
+                ctx.fillText("Final Score: " + score, GAME_WIDTH / 2, 220);
+                ctx.font = "20px Courier New";
+                ctx.fillText("Press ENTER to Play Again", GAME_WIDTH / 2, 300);
+            }
+
+            // --- Utils ---
+            function spawnFood() {
+                food = {
+                    x: Math.floor(Math.random() * (GAME_WIDTH / PIXEL_SIZE)) * PIXEL_SIZE,
+                    y: Math.floor(Math.random() * (GAME_HEIGHT / PIXEL_SIZE)) * PIXEL_SIZE
+                };
+            }
+
+            function spawnSpecialFood() {
+                specialFood = {
+                    x: Math.floor(Math.random() * (GAME_WIDTH / PIXEL_SIZE)) * PIXEL_SIZE,
+                    y: Math.floor(Math.random() * (GAME_HEIGHT / PIXEL_SIZE)) * PIXEL_SIZE
+                };
+                specialFoodTimerId = setTimeout(() => {
+                    specialFood = null;
+                    if (gameState === "running") draw();
+                }, SPECIAL_FOOD_LIFETIME);
+            }
+
+            function updateScore() {
+                scoreElement.innerText = "Score: " + score;
+            }
+
+            function flashScore(color) {
+                scoreElement.style.color = color;
+                setTimeout(() => scoreElement.style.color = "white", 200);
+            }
+
+            function gameOver() {
+                gameState = "gameover";
+                if (gameLoopId) clearInterval(gameLoopId);
+                if (specialFoodTimerId) clearTimeout(specialFoodTimerId);
+                flashSnake(6);
+            }
+
+            function flashSnake(count) {
+                if (count <= 0) {
+                    draw();
+                    return;
+                }
+                ctx.fillStyle = COLORS.BG;
+                ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+                const color = (count % 2 === 0) ? COLORS.DEATH_FLASH : COLORS.SNAKE_BODY;
+                snake.forEach(part => drawCircle(part.x, part.y, color));
+                setTimeout(() => flashSnake(count - 1), 150);
+            }
+
+            function restartGame() {
+                if (gameLoopId) clearInterval(gameLoopId);
+                if (specialFoodTimerId) clearTimeout(specialFoodTimerId);
+                if (challengeTimerId) clearTimeout(challengeTimerId);
+
+                score = 0;
+                updateScore();
+                // Reset snake to center
+                snake = [{
+                    x: 300,
+                    y: 200
+                }, {
+                    x: 280,
+                    y: 200
+                }, {
+                    x: 260,
+                    y: 200
+                }];
+                direction = "Right";
+                nextDirection = "Right";
+                specialFood = null;
+                spawnFood();
+                gameState = "running";
+                startGameLoop();
+            }
+
+            draw();
+        };
+    </script>
+</body>
+
+</html>
